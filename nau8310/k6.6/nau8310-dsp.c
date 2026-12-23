@@ -37,7 +37,7 @@ static int nau8310_dsp_set_kcs_setup(struct snd_soc_component *component);
 		.cmd_id = _id, \
 	}
 
-/**
+/*
  * Preamble Fragment Masks:
  * FIELD           | BITS   | SHIFT | MASK | DETAILS
  * ----------------|--------|-------|------|---------------------------------
@@ -51,7 +51,7 @@ static int nau8310_dsp_set_kcs_setup(struct snd_soc_component *component);
 #define NAU8310_HOST_LEN_LOW_MASK	GENMASK(17, 16)
 #define NAU8310_HOST_PREAMBLE_MASK	GENMASK(15, 0)
 
-/**
+/*
  * Payload Fragment Masks:
  * FIELD           | BITS   | SHIFT | MASK | DETAILS
  * ----------------|--------|-------|------|---------------------------------
@@ -61,7 +61,7 @@ static int nau8310_dsp_set_kcs_setup(struct snd_soc_component *component);
 #define NAU8310_HOST_PARAM_SIZE_MASK	GENMASK(31, 16)
 #define NAU8310_HOST_PARAM_OFFSET_MASK	GENMASK(15, 0)
 
-/**
+/*
  * Trailing Fragment Masks:
  * FIELD           | BITS   | SHIFT | MASK | DETAILS
  * ----------------|--------|-------|------|---------------------------------
@@ -74,7 +74,7 @@ static int nau8310_dsp_set_kcs_setup(struct snd_soc_component *component);
 #define NAU8310_TRAIL_PAD_MASK		GENMASK(13, 12)
 #define NAU8310_TRAIL_LEN_HIGH_MASK	GENMASK(15, 14)
 
-/**
+/*
  * Reply Preamble Masks:
  * FIELD           | BITS   | SHIFT | MASK | DETAILS
  * ----------------|--------|-------|------|---------------------------------
@@ -121,24 +121,19 @@ static const char *const dsp_cmd_table[] = {
 	[NAU8310_DSP_CMD_CLK_RESTART] = "CLK_RESTART",
 };
 
-static void nau8310_sw_reset_chip(struct regmap *regmap)
-{
-	regmap_write(regmap, NAU8310_R01_SOFTWARE_RST, 0x00);
-	regmap_write(regmap, NAU8310_R01_SOFTWARE_RST, 0x00);
-}
-
 static int nau8310_dsp_idle(struct snd_soc_component *cp)
 {
 	struct nau8310 *nau8310 = snd_soc_component_get_drvdata(cp);
+	struct regmap *regmap = nau8310->regmap;
 	unsigned int idle_pattern, timeout = NAU8310_DSP_IDLE_RETRY * USEC_PER_MSEC;
 	int ret = 0;
 
-	ret = regmap_read_poll_timeout(nau8310->regmap,
+	ret = regmap_read_poll_timeout(regmap,
 		NAU8310_RF000_DSP_COMM, idle_pattern,
 		idle_pattern == NAU8310_DSP_COMM_IDLE_WORD, USEC_PER_MSEC, timeout);
 	if (ret) {
 		dev_err(nau8310->dev, "Timeout waiting for DSP idle state: %d", ret);
-		nau8310_sw_reset_chip(nau8310->regmap);
+		nau8310_software_reset(regmap);
 	}
 
 #ifdef DSP_DBG
@@ -149,7 +144,7 @@ static int nau8310_dsp_idle(struct snd_soc_component *cp)
 	return ret;
 }
 
-/**
+/*
  * nau8310_pack_preamble - Pack DSP preamble fragment
  * @cmd_id: Command ID for the DSP message
  * @frag_len: Total length of the message fragments
@@ -164,7 +159,7 @@ static inline u32 nau8310_pack_preamble(u8 cmd_id, u16 frag_len)
 		FIELD_PREP(NAU8310_HOST_LEN_HIGH_MASK, frag_len >> 2);
 }
 
-/**
+/*
  * nau8310_pack_param - Pack DSP parameter fragment
  * @param_offset: Starting offset of the parameter data
  * @param_size: Size of the parameter data in bytes
@@ -177,7 +172,7 @@ static inline u32 nau8310_pack_param(u16 param_offset, u16 param_size)
 		FIELD_PREP(NAU8310_HOST_PARAM_SIZE_MASK, param_size);
 }
 
-/**
+/*
  * nau8310_pack_trailing - Pack DSP trailing fragment
  * @frag_cnt: Current fragment count
  * @padding: Number of padding bytes added to the final data fragment
@@ -200,7 +195,7 @@ static void nau8310_send_data_payload(struct snd_soc_component *cp,
 	int i, data_size = 0;
 
 	for (i = 0; i < param_size; i++) {
-		payload |= data[i] << (data_size * 8);
+		payload |= (u32)data[i] << (data_size * 8);
 		data_size++;
 
 		if (data_size == NAU8310_DSP_DATA_BYTE) {
@@ -244,7 +239,7 @@ static int nau8310_message_to_dsp(struct snd_soc_component *cp,
 	payload_write(cp->dev, payload);
 #endif
 	if (!cmd_info->msg_param)
-		return ret;
+		return 0;
 
 	/* sending payload + padding */
 	payload = nau8310_pack_param(param_offset, param_size);
@@ -256,8 +251,8 @@ static int nau8310_message_to_dsp(struct snd_soc_component *cp,
 #endif
 
 	if (cmd_info->setup_data)
-		nau8310_send_data_payload(cp, NAU8310_RF000_DSP_COMM, param_data, param_size,
-			&frag_cnt, &padding);
+		nau8310_send_data_payload(cp, NAU8310_RF000_DSP_COMM, param_data,
+			param_size, &frag_cnt, &padding);
 
 	/* sending trailing fragment */
 	frag_cnt++;
@@ -281,7 +276,8 @@ static int nau8310_dsp_replied(struct nau8310 *nau8310, int *length)
 	unsigned int reply_preamble;
 	int ret, reply_id;
 
-	ret = regmap_read_poll_timeout(nau8310->regmap, NAU8310_RF000_DSP_COMM, reply_preamble,
+	ret = regmap_read_poll_timeout(nau8310->regmap,
+		NAU8310_RF000_DSP_COMM, reply_preamble,
 		(reply_preamble & 0xffff) == NAU8310_DSP_COMM_PREAMBLE,
 		USEC_PER_MSEC, NAU8310_DSP_IDLE_RETRY * USEC_PER_MSEC);
 	if (ret) {
@@ -413,10 +409,10 @@ static int nau8310_reply_from_dsp(struct snd_soc_component *cp,
 	return nau8310_validate_trailing(cp, frag_len, pad_len_exp);
 }
 
-/**
+/*
  * nau8310_send_dsp_command - Send command to DSP
  *
- * @component:  component to register
+ * @cp:  component to register
  * @cmd_id:  DSP supported command ID
  * @kcs_setup: KCS setup structure
  *
@@ -443,7 +439,8 @@ static int nau8310_send_dsp_command(struct snd_soc_component *cp, int cmd_id,
 		(cmd_info->reply_data && !kcs_setup->get_data))
 		return -EFAULT;
 
-	/* Read up to 1kB data because the LEN field to request data is 10-bits
+	/*
+	 * Read up to 1kB data because the LEN field to request data is 10-bits
 	 * long; and not beyond 3kB offset.
 	 */
 	if (cmd_id == NAU8310_DSP_CMD_GET_KCS_SETUP &&
@@ -451,7 +448,8 @@ static int nau8310_send_dsp_command(struct snd_soc_component *cp, int cmd_id,
 		kcs_setup->set_kcs_offset > NAU8310_DSP_KCS_OFFSET_MAX))
 		return -ERANGE;
 
-	/* one fragment for offset and size parameters
+	/*
+	 * one fragment for offset and size parameters
 	 * one fragment for a postamble fragment
 	 */
 	if (cmd_info->msg_param)
@@ -485,10 +483,10 @@ static inline int nau8310_dsp_exec_command(struct snd_soc_component *cp, int cmd
 	return nau8310_send_dsp_command(cp, cmd_id, &kcs_setup);
 }
 
-/**
+/*
  * nau8310_dsp_kcs_setup - Send KCS setup command to DSP
  *
- * @component:  component to register
+ * @cp:  component to register
  * @offset: address offset relative to KCS start
  * @size: size of data writen to KCS
  * @data: data writen to KCS setup
@@ -502,7 +500,7 @@ static int nau8310_dsp_kcs_setup(struct snd_soc_component *cp, int offset, int s
 	const void *data)
 {
 	u8 *data_buf = (u8 *)data;
-	unsigned int kcs_rst;
+	unsigned int kcs_rst = 0;
 	int retries = 0, ret, data_len, data_rem, addr_offset;
 
 	/* Limit full load of KCS_SETUP data and not beyond 3kB offset. */
@@ -531,8 +529,7 @@ static int nau8310_dsp_kcs_setup(struct snd_soc_component *cp, int offset, int s
 
 		/* checking KCS result */
 		ret = nau8310_dsp_exec_command(cp, NAU8310_DSP_CMD_GET_KCS_RSLTS,
-			0, NAU8310_DSP_DATA_BYTE, NULL,
-			NAU8310_DSP_DATA_BYTE, &kcs_rst);
+			0, NAU8310_DSP_DATA_BYTE, NULL, NAU8310_DSP_DATA_BYTE, &kcs_rst);
 		if (ret)
 			return ret;
 		if (kcs_rst != NAU8310_DSP_KCS_RSLTS_SUCCESS)
@@ -566,13 +563,14 @@ static int nau8310_dsp_info_get_put(struct snd_kcontrol *kcontrol,
 	struct snd_soc_component *cp = snd_soc_kcontrol_component(kcontrol);
 	struct device *dev = cp->dev;
 	struct nau8310 *nau8310 = snd_soc_component_get_drvdata(cp);
-	struct soc_mixer_control *mc = (struct soc_mixer_control *)kcontrol->private_value;
+	struct soc_mixer_control *mc =
+		(struct soc_mixer_control *)kcontrol->private_value;
 	unsigned int idx = mc->shift;
 	int val = ucontrol->value.integer.value[0];
 	int ret, cmd ,dsp_val;
 	const char *name = kcontrol->id.name;
 
-	if (mc->max == 1 && (unsigned int)val > 1)
+	if ((unsigned int)val > mc->max)
 		return -EINVAL; 
 
 	if (nau8310->dsp_switch_state[idx] == val)
@@ -610,14 +608,20 @@ static int nau8310_dsp_get_kcs_setup_put(struct snd_kcontrol *kcontrol,
 {
 	struct snd_soc_component *cp = snd_soc_kcontrol_component(kcontrol);
 	struct nau8310 *nau8310 = snd_soc_component_get_drvdata(cp);
-	struct nau8310_kcs_setup kcs_setup_comp, *kcs_setup = &kcs_setup_comp;
+	struct soc_mixer_control *mc =
+		(struct soc_mixer_control *)kcontrol->private_value;
+	struct nau8310_kcs_setup kcs_setup_comp = {0};
+	struct nau8310_kcs_setup *kcs_setup = &kcs_setup_comp;
 	int ret, i, buf_off, buf_len, count;
+	unsigned int idx = mc->shift;
+	int val = ucontrol->value.integer.value[0];
 	char *data, buf[100];
 
-	if (!nau8310->load_fw_done) {
-		dev_warn(cp->dev, "DSP firmware is not ready yet!");
-		return -EBUSY;
-	}
+	if ((unsigned int)val > mc->max)
+		return -EINVAL; 
+
+	if (nau8310->dsp_switch_state[idx] == val)
+		return 0;
 
 	data = kcalloc(nau8310->kcs_setup_size, sizeof(char), GFP_KERNEL);
 	if (!data)
@@ -626,25 +630,24 @@ static int nau8310_dsp_get_kcs_setup_put(struct snd_kcontrol *kcontrol,
 	if (nau8310->kcs_setup_size == 0) {
 		kfree(data);
 		ret = -EINVAL;
-		dev_err(cp->dev, "KCS of DSP not load yet (%d)\n", ret);
+		dev_err(cp->dev, "KCS of DSP not load yet (%d)", ret);
 		return ret;
 	}
 	buf_off = 0;
 	buf_len = nau8310->kcs_setup_size;
-	dev_info(nau8310->dev, "Send DSP command %s (OFF %d, LEN %d)\n",
+	dev_info(nau8310->dev, "Send DSP command %s (OFF %d, LEN %d)",
 		dsp_cmd_table[NAU8310_DSP_CMD_GET_KCS_SETUP], buf_off, buf_len);
 	kcs_setup->set_kcs_offset = buf_off;
 	kcs_setup->get_len = kcs_setup->set_len = buf_len;
 	kcs_setup->get_data = data;
-	ret = nau8310_send_dsp_command(cp,
-		NAU8310_DSP_CMD_GET_KCS_SETUP, kcs_setup);
+	ret = nau8310_send_dsp_command(cp, NAU8310_DSP_CMD_GET_KCS_SETUP, kcs_setup);
 	if (ret) {
-		dev_err(cp->dev, "Send DSP command %s fail (%d)\n",
+		dev_err(cp->dev, "Send DSP command %s fail (%d)",
 			dsp_cmd_table[NAU8310_DSP_CMD_GET_KCS_SETUP], ret);
 	} else {
-		dev_dbg(cp->dev, "DSP KCS result:\n");
+		dev_dbg(cp->dev, "DSP KCS result:");
 		for (i = 0; i < kcs_setup->get_len; i += 16) {
-			dev_dbg(cp->dev,	"%02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x",
+			dev_dbg(cp->dev, "%02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x",
 				data[i], data[i+1], data[i+2], data[i+3],
 				data[i+4], data[i+5], data[i+6], data[i+7],
 				data[i+8], data[i+9], data[i+10], data[i+11],
@@ -656,80 +659,114 @@ static int nau8310_dsp_get_kcs_setup_put(struct snd_kcontrol *kcontrol,
 		for (; i < kcs_setup->get_len; i++)
 			count += sprintf(buf + count, "%02x ", data[i]);
 		dev_dbg(cp->dev, "%s", buf);
-		dev_info(cp->dev, "Get length %d of kcs_setup\n",
+		dev_info(cp->dev, "Get length %d of kcs_setup",
 			 kcs_setup->get_len);
 	}
 	kfree(data);
+	nau8310->dsp_switch_state[idx] = val;
 
-	return 0;
+	return 1;
 }
 
 static int nau8310_dsp_set_kcs_setup_put(struct snd_kcontrol *kcontrol,
 	struct snd_ctl_elem_value *ucontrol)
 {
 	struct snd_soc_component *cp = snd_soc_kcontrol_component(kcontrol);
+	struct soc_mixer_control *mc =
+		(struct soc_mixer_control *)kcontrol->private_value;
 	struct nau8310 *nau8310 = snd_soc_component_get_drvdata(cp);
+	struct regmap *regmap = nau8310->regmap;
+	unsigned int idx = mc->shift;
+	int val = ucontrol->value.integer.value[0];
+	int ret;
 
-	if (!nau8310->load_fw_done) {
-		dev_warn(cp->dev, "DSP firmware is not ready yet!");
-		return -EBUSY;
-	}
+	if ((unsigned int)val > mc->max)
+		return -EINVAL; 
 
-	nau8310_sw_reset_chip(nau8310->regmap);
+	if (nau8310->dsp_switch_state[idx] == val)
+		return 0;
+
+	nau8310_software_reset(regmap);
 	/* wait for the power ready */
 	msleep(200);
-	regmap_update_bits(nau8310->regmap, NAU8310_R1A_DSP_CORE_CTRL2,
-		NAU8310_DSP_RUNSTALL, 0);
+	regmap_update_bits(regmap, NAU8310_R1A_DSP_CORE_CTRL2, NAU8310_DSP_RUNSTALL, 0);
 
-	return nau8310_dsp_set_kcs_setup(cp);
+	ret = nau8310_dsp_set_kcs_setup(cp);
+	if (ret)
+		return ret;
+
+	nau8310->dsp_switch_state[idx] = val;
+	return 1;
 }
 
 static int nau8310_dsp_clk_restart_put(struct snd_kcontrol *kcontrol,
 	struct snd_ctl_elem_value *ucontrol)
 {
 	struct snd_soc_component *cp = snd_soc_kcontrol_component(kcontrol);
+	struct soc_mixer_control *mc =
+		(struct soc_mixer_control *)kcontrol->private_value;
 	struct nau8310 *nau8310 = snd_soc_component_get_drvdata(cp);
-	struct nau8310_kcs_setup kcs_setup_comp, *kcs_setup = &kcs_setup_comp;
+	struct nau8310_kcs_setup kcs_setup_comp = {0};
+	struct nau8310_kcs_setup *kcs_setup = &kcs_setup_comp;
+	unsigned int idx = mc->shift;
+	int val = ucontrol->value.integer.value[0];
 	int ret;
 
-	dev_info(cp->dev, "Send DSP command %s\n",
-		 dsp_cmd_table[NAU8310_DSP_CMD_CLK_RESTART]);
+	dev_info(cp->dev, "Send DSP command %s",
+		dsp_cmd_table[NAU8310_DSP_CMD_CLK_RESTART]);
 	if (!nau8310->load_fw_done) {
 		dev_warn(cp->dev, "DSP firmware is not ready yet!");
 		return -EBUSY;
 	}
 
-	ret = nau8310_send_dsp_command(cp,
-		NAU8310_DSP_CMD_CLK_RESTART, kcs_setup);
+	if ((unsigned int)val > mc->max)
+		return -EINVAL; 
+
+	if (nau8310->dsp_switch_state[idx] == val)
+		return 0;
+
+	ret = nau8310_send_dsp_command(cp, NAU8310_DSP_CMD_CLK_RESTART, kcs_setup);
 	if (ret)
-		dev_err(cp->dev, "Send DSP command %s fail (%d)\n",
+		dev_err(cp->dev, "Send DSP command %s fail (%d)",
 			dsp_cmd_table[NAU8310_DSP_CMD_CLK_RESTART], ret);
 
-	return 0;
+	nau8310->dsp_switch_state[idx] = val;
+	return 1;
 }
 
 static int nau8310_dsp_clk_stop_put(struct snd_kcontrol *kcontrol,
 	struct snd_ctl_elem_value *ucontrol)
 {
 	struct snd_soc_component *cp = snd_soc_kcontrol_component(kcontrol);
+	struct soc_mixer_control *mc =
+		(struct soc_mixer_control *)kcontrol->private_value;
 	struct nau8310 *nau8310 = snd_soc_component_get_drvdata(cp);
-	struct nau8310_kcs_setup kcs_setup_comp, *kcs_setup = &kcs_setup_comp;
+	struct nau8310_kcs_setup kcs_setup_comp = {0};
+	struct nau8310_kcs_setup *kcs_setup = &kcs_setup_comp;
+	unsigned int idx = mc->shift;
+	int val = ucontrol->value.integer.value[0];
 	int ret;
 
-	dev_info(cp->dev, "Send DSP command %s\n",
+	dev_info(cp->dev, "Send DSP command %s",
 		 dsp_cmd_table[NAU8310_DSP_CMD_CLK_STOP]);
 	if (!nau8310->load_fw_done) {
 		dev_warn(cp->dev, "DSP firmware is not ready yet!");
 		return -EBUSY;
 	}
 
-	ret = nau8310_send_dsp_command(cp,
-		NAU8310_DSP_CMD_CLK_STOP, kcs_setup);
+	if ((unsigned int)val > mc->max)
+		return -EINVAL; 
+
+	if (nau8310->dsp_switch_state[idx] == val)
+		return 0;
+
+	ret = nau8310_send_dsp_command(cp, NAU8310_DSP_CMD_CLK_STOP, kcs_setup);
 	if (ret)
-		dev_err(cp->dev, "Send DSP command %s fail (%d)\n",
+		dev_err(cp->dev, "Send DSP command %s fail (%d)",
 			dsp_cmd_table[NAU8310_DSP_CMD_CLK_STOP], ret);
 
-	return 0;
+	nau8310->dsp_switch_state[idx] = val;
+	return 1;
 }
 
 int nau8310_dsp_cmd_get(struct snd_kcontrol *kcontrol,
@@ -737,33 +774,34 @@ int nau8310_dsp_cmd_get(struct snd_kcontrol *kcontrol,
 {
 	struct snd_soc_component *cp = snd_soc_kcontrol_component(kcontrol);
 	struct nau8310 *nau8310 = snd_soc_component_get_drvdata(cp);
-	struct soc_mixer_control *mc = (struct soc_mixer_control *)kcontrol->private_value;
-
-	unsigned int idx = mc->shift; 
+	struct soc_mixer_control *mc =
+		(struct soc_mixer_control *)kcontrol->private_value;
+	unsigned int idx = mc->shift;
 	ucontrol->value.integer.value[0] = nau8310->dsp_switch_state[idx];
+
 	return 0;
 }
 
 static const struct snd_kcontrol_new nau8310_dsp_snd_controls[] = {
-	SOC_SINGLE_EXT("DSP get counter command", SND_SOC_NOPM,
+	SOC_SINGLE_EXT("DSP get counter command Switch", SND_SOC_NOPM,
 		NAU8310_DSP_CMD_COUNTER, 1, 0,
 		nau8310_dsp_cmd_get, nau8310_dsp_info_get_put),
-	SOC_SINGLE_EXT("DSP get frame status command", SND_SOC_NOPM,
+	SOC_SINGLE_EXT("DSP get frame status command Switch", SND_SOC_NOPM,
 		NAU8310_DSP_CMD_GET_FRAME, 1, 0,
 		nau8310_dsp_cmd_get, nau8310_dsp_info_get_put),
-	SOC_SINGLE_EXT("DSP get revision command", SND_SOC_NOPM,
+	SOC_SINGLE_EXT("DSP get revision command Switch", SND_SOC_NOPM,
 		NAU8310_DSP_CMD_REVISION, 1, 0,
 		nau8310_dsp_cmd_get, nau8310_dsp_info_get_put),
-	SOC_SINGLE_EXT("DSP get KCS setup command", SND_SOC_NOPM,
+	SOC_SINGLE_EXT("DSP get KCS setup command Switch", SND_SOC_NOPM,
 		NAU8310_DSP_CMD_GET_KCS_DATA, 1, 0,
 		nau8310_dsp_cmd_get, nau8310_dsp_get_kcs_setup_put),
-	SOC_SINGLE_EXT("DSP set KCS setup command", SND_SOC_NOPM,
+	SOC_SINGLE_EXT("DSP set KCS setup command Switch", SND_SOC_NOPM,
 		NAU8310_DSP_CMD_SET_KCS_DATA, 1, 0,
 		nau8310_dsp_cmd_get, nau8310_dsp_set_kcs_setup_put),
-	SOC_SINGLE_EXT("DSP clock restart command", SND_SOC_NOPM,
+	SOC_SINGLE_EXT("DSP clock restart command Switch", SND_SOC_NOPM,
 		NAU8310_DSP_CMD_CLOCK_RESTART, 1, 0,
 		nau8310_dsp_cmd_get, nau8310_dsp_clk_restart_put),
-	SOC_SINGLE_EXT("DSP clock stop command", SND_SOC_NOPM,
+	SOC_SINGLE_EXT("DSP clock stop command Switch", SND_SOC_NOPM,
 		NAU8310_DSP_CMD_CLOCK_STOP, 1, 0,
 		nau8310_dsp_cmd_get, nau8310_dsp_clk_stop_put),
 };
@@ -777,35 +815,29 @@ static int nau8310_dsp_snd_soc_dapm_put(struct snd_kcontrol *kcontrol,
 	struct nau8310 *nau8310 = snd_soc_component_get_drvdata(component);
 	struct soc_mixer_control *mc =
 		(struct soc_mixer_control *)kcontrol->private_value;
-	int reg = mc->reg;
-	unsigned int shift = mc->shift;
-	int max = mc->max;
-	unsigned int mask = (1 << fls(max)) - 1;
-	unsigned int val, orig, tmp;
-	int connect, ret;
+	unsigned int mask = (1 << fls(mc->max)) - 1;
+	unsigned int val;
 
-	ret = regmap_read(nau8310->regmap, reg, &orig);
-	if (ret) {
-		dev_err(component->dev, "Failed to read register: %d\n", ret);
-		return ret;
+	snd_soc_dapm_mutex_lock(dapm);
+	if (snd_soc_component_get_bias_level(component) > SND_SOC_BIAS_STANDBY) {
+		dev_warn_ratelimited(nau8310->dev, "changing path is not allowed during playback");
+		snd_soc_dapm_mutex_unlock(dapm);
+		return -EBUSY;
 	}
 
 	val = (ucontrol->value.integer.value[0] & mask);
-	connect = !!val;
-	mask = mask << shift;
-	val = val << shift;
-	tmp = orig & ~mask;
-	tmp |= val & mask;
-	if (tmp != orig && connect) {
-		nau8310_sw_reset_chip(nau8310->regmap);
-		/* wait for the power ready */
-		msleep(200);
-		regmap_update_bits(nau8310->regmap, NAU8310_R1A_DSP_CORE_CTRL2,
-			NAU8310_DSP_RUNSTALL, 0);
-		ret = nau8310_dsp_set_kcs_setup(component);
-		if (ret)
-			return -EINVAL;
+
+	if (val == NAU8310_DAC_SRC_DSP && !nau8310->load_fw_done) {
+		dev_warn_ratelimited(nau8310->dev, "Cannot enable DSP: Firmware not ready or disabled");
+		snd_soc_dapm_mutex_unlock(dapm);
+		return -EBUSY;
 	}
+	snd_soc_dapm_mutex_unlock(dapm);
+
+	mutex_lock(&nau8310->lock);
+	regmap_update_bits(nau8310->regmap, NAU8310_R04_ENA_CTRL,
+		NAU8310_DSP_SEL_OSC, val == NAU8310_DAC_SRC_DSP ? NAU8310_DSP_SEL_OSC : 0);
+	mutex_unlock(&nau8310->lock);
 
 	return snd_soc_dapm_put_volsw(kcontrol, ucontrol);
 }
@@ -825,13 +857,23 @@ static int nau8310_dsp_clock_event(struct snd_soc_dapm_widget *w,
 	struct nau8310 *nau8310 = snd_soc_component_get_drvdata(cp);
 	int ret = 0;
 
+	mutex_lock(&nau8310->lock);
+
 	if (SND_SOC_DAPM_EVENT_ON(event)) {
-		ret = nau8310_dsp_exec_command(cp, NAU8310_DSP_CMD_CLK_RESTART, 0, 0, NULL, 0, NULL);
-		/* Switch the clock source of DSP to MCLK. */
-		regmap_update_bits(nau8310->regmap, NAU8310_R04_ENA_CTRL,
-			NAU8310_DSP_SEL_OSC, 0);
-	} else if (SND_SOC_DAPM_EVENT_OFF(event))
-		ret = nau8310_dsp_exec_command(cp, NAU8310_DSP_CMD_CLK_STOP, 0, 0, NULL, 0, NULL);
+		ret = nau8310_dsp_exec_command(cp, NAU8310_DSP_CMD_CLK_RESTART,
+			0, 0, NULL, 0, NULL);
+		if (ret)
+			dev_err(cp->dev, "Send DSP command %s fail (%d)",
+				dsp_cmd_table[NAU8310_DSP_CMD_CLK_RESTART], ret);
+	} else {
+		ret = nau8310_dsp_exec_command(cp, NAU8310_DSP_CMD_CLK_STOP,
+			0, 0, NULL, 0, NULL);
+		if (ret)
+			dev_err(cp->dev, "Send DSP command %s fail (%d)",
+				dsp_cmd_table[NAU8310_DSP_CMD_CLK_STOP], ret);
+	}
+
+	mutex_unlock(&nau8310->lock);
 
 	return ret;
 }
@@ -854,11 +896,13 @@ static const struct snd_soc_dapm_route nau8310_dsp_dapm_routes[] = {
 static int nau8310_dsp_set_kcs_setup(struct snd_soc_component *cp)
 {
 	struct nau8310 *nau8310 = snd_soc_component_get_drvdata(cp);
-	struct nau8310_kcs_setup kcs_setup_comp, *kcs_setup = &kcs_setup_comp;
+	struct nau8310_kcs_setup kcs_setup_comp = {0};
+	struct nau8310_kcs_setup *kcs_setup = &kcs_setup_comp;
+	struct device *dev = cp->dev;
 	const struct firmware *fw;
 	int ret, status = 0, buf_off, buf_len;
 
-	dev_dbg(cp->dev, "Send DSP command %s\n",
+	dev_dbg(dev, "Send DSP command %s",
 		dsp_cmd_table[NAU8310_DSP_CMD_GET_FRAME_STATUS]);
 
 	kcs_setup->get_len = kcs_setup->set_len = sizeof(status);
@@ -866,58 +910,62 @@ static int nau8310_dsp_set_kcs_setup(struct snd_soc_component *cp)
 
 	ret = nau8310_send_dsp_command(cp, NAU8310_DSP_CMD_GET_FRAME_STATUS, kcs_setup);
 	if (ret) {
-		dev_err(cp->dev, "Send DSP command %s fail (%d)\n",
+		dev_err(dev, "Send DSP command %s fail (%d)",
 			dsp_cmd_table[NAU8310_DSP_CMD_GET_FRAME_STATUS], ret);
 		goto err;
 	}
 
 	if (!(status & NAU8310_DSP_ALGO_OK)) {
-		dev_err(cp->dev, "Algorithm of DSP is not ready, status %x\n",
-			status);
+		dev_err(dev, "Algorithm of DSP is not ready, status %x", status);
 		ret = -EIO;
 		goto err;
 	}
 
-	dev_info(cp->dev, "Algorithm of DSP is ready, status %x\n", status);
+	dev_dbg(dev, "DSP is ready to load firmware %s, status %x", nau8310->dsp_firmware, status);
 
-	dev_dbg(cp->dev, "Request firmware and wait until finish.\n");
-	ret = request_firmware(&fw, NAU8310_DSP_FIRMWARE, cp->dev);
+	dev_dbg(dev, "Request firmware and wait until finish.");
+	ret = request_firmware(&fw, nau8310->dsp_firmware, dev);
 	if (ret) {
-		dev_err(cp->dev, "Failed to load firmware (%d)\n", ret);
+		dev_err(dev, "Failed to load firmware (%d)", ret);
 		goto err;
 	}
-	regmap_update_bits(nau8310->regmap, NAU8310_R13_MUTE_CTRL,
-		NAU8310_SOFT_MUTE, NAU8310_SOFT_MUTE);
+
 	buf_off = 0;
 	buf_len = nau8310->kcs_setup_size = fw->size;
-	dev_dbg(cp->dev, "Send DSP command %s (OFF %d, LEN %d)\n",
-		dsp_cmd_table[NAU8310_DSP_CMD_SET_KCS_SETUP],
-		buf_off, buf_len);
+	dev_dbg(dev, "Send DSP command %s (OFF %d, LEN %d)",
+		dsp_cmd_table[NAU8310_DSP_CMD_SET_KCS_SETUP], buf_off, buf_len);
 	ret = nau8310_dsp_kcs_setup(cp, buf_off, buf_len, fw->data);
 	if (ret) {
-		dev_err(cp->dev, "Send DSP command %s fail (%d)\n",
-			dsp_cmd_table[NAU8310_DSP_CMD_SET_KCS_SETUP],
-			ret);
+		dev_err(dev, "Send DSP command %s fail (%d)",
+			dsp_cmd_table[NAU8310_DSP_CMD_SET_KCS_SETUP], ret);
 		goto err_loaded;
 	}
-	regmap_update_bits(nau8310->regmap, NAU8310_R13_MUTE_CTRL,
-		NAU8310_SOFT_MUTE, 0);
+
 	release_firmware(fw);
 	nau8310->load_fw_done = true;
 
 	return 0;
 
 err_loaded:
-	regmap_update_bits(nau8310->regmap, NAU8310_R13_MUTE_CTRL,
-		NAU8310_SOFT_MUTE, 0);
 	if (fw)
 		release_firmware(fw);
 err:
+	nau8310->load_fw_done = false;
 	return ret;
 }
 
 int nau8310_dsp_init(struct snd_soc_component *cp)
 {
+	struct regmap *regmap = cp->regmap;
+
+	nau8310_software_reset(regmap);
+
+	/* wait for the power ready */
+	msleep(120);
+
+	regmap_update_bits(regmap, NAU8310_R1A_DSP_CORE_CTRL2,
+		NAU8310_DSP_RUNSTALL, 0);
+
 	return nau8310_dsp_set_kcs_setup(cp);
 }
 
@@ -931,28 +979,24 @@ int nau8310_dsp_setup_controls(struct snd_soc_component *cp)
 	ret = snd_soc_add_component_controls(cp, nau8310_dsp_snd_controls,
 		ARRAY_SIZE(nau8310_dsp_snd_controls));
 	if (ret) {
-		dev_err(cp->dev, "Add DSP control fail (%d)\n", ret);
-		goto err;
+		dev_err(cp->dev, "Add DSP control fail (%d)", ret);
+		return ret;
 	}
 #endif
 
 	ret = snd_soc_dapm_new_controls(dapm, nau8310_dsp_dapm_widgets,
 		ARRAY_SIZE(nau8310_dsp_dapm_widgets));
 	if (ret) {
-		dev_err(cp->dev, "Add DSP widget fail (%d)\n", ret);
-		goto err;
+		dev_err(cp->dev, "Add DSP widget fail (%d)", ret);
+		return ret;
 	}
 
 	ret = snd_soc_dapm_add_routes(dapm, nau8310_dsp_dapm_routes,
 		ARRAY_SIZE(nau8310_dsp_dapm_routes));
 	if (ret) {
-		dev_err(cp->dev, "Add DSP route fail (%d)\n", ret);
-		goto err;
+		dev_err(cp->dev, "Add DSP route fail (%d)", ret);
+		return ret;
 	}
 
 	return 0;
-err:
-	snd_soc_dapm_del_routes(dapm, nau8310_dsp_dapm_routes,
-		ARRAY_SIZE(nau8310_dsp_dapm_routes));
-	return ret;
 }

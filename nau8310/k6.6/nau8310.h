@@ -115,7 +115,7 @@
 #define NAU8310_REG_MAX				NAU8310_RF000_DSP_COMM
 /* 16-bit control register address, and 16-bits control register data */
 #define NAU8310_REG_ADDR_LEN			16
-#define NAU8310_REG_DATA_LEN			16
+#define NAU8310_REG_DATA_LEN			32
 
 
 /* CLK_CTRL (0x03) */
@@ -415,6 +415,7 @@
 #define NAU8310_I2C_DEVICE_ID_MASK		(0x7f << NAU8310_I2C_DEVICE_ID_SFT)
 #define NAU8310_REG_SI_REV_MASK			0xff
 #define NAU8310_REG_SI_REV_G10			0xe1
+#define NAU8310_REG_SI_REV_G10VGT		0xe2
 #define NAU8310_REG_SI_REV_G20			0x61
 
 /* BIAS_ADJ (0x60) */
@@ -565,27 +566,46 @@
 #define NAU8310_I2C_TXBUF_LEN 6
 #define NAU8310_CODEC_DAI "nau8310-hifi"
 
+/* DAC Source Path*/
+enum {
+	NAU8310_DAC_SRC_BYPASS = 0,
+	NAU8310_DAC_SRC_DSP,
+};
+
+enum {
+	NAU8310_CLK_ID_MCLK,
+	NAU8310_CLK_ID_INT,
+};
+
+struct nau8310_chip_cfg {
+	bool boost;
+	unsigned int adc_osr;
+	unsigned int seg_thld;
+	unsigned int temp_comp_ctrl;
+	unsigned int vbat_ctrl;
+};
+
 struct nau8310 {
 	struct device *dev;
 	struct regmap *regmap;
+	struct mutex lock;
 	struct snd_soc_dapm_context *dapm;
-	char silicon_id;
-	int mclk;
+	const struct nau8310_chip_cfg *cfg;
 	int fs;
-	int vref_impedance;
-	int dac_vref;
-	int sar_voltage;
-	int sar_compare_time;
-	int sar_sampling_time;
+	int mclk;
+	int vref_impedance_ohms;
+	int dac_vref_microvolt;
+	int sar_voltage_microvolt;
+	int sar_compare_time_ns;
+	int sar_sampling_time_us;
 	int clock_detection;
 	int clock_det_data;
 	int temp_compensation;
-	int boost_delay;
-	int boost_convert_enable;
+	int boost_delay_ms;
+	int boost_convert_mode;
 	int boost_target_limit;
 	int boost_target_margin;
 	int normal_iis_data;
-	int dsp_enable;
 	int kcs_setup_size;
 	bool load_fw_done;
 	u8 i2c_read_reg[NAU8310_I2C_REG_LEN] ____cacheline_aligned;
@@ -622,5 +642,7 @@ struct nau8310_osr_attr {
 	unsigned int osr;
 	unsigned int clk_src;
 };
+
+void nau8310_software_reset(struct regmap *regmap);
 
 #endif /* __NAU8310_H__ */
